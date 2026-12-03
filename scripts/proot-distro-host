@@ -1,8 +1,8 @@
 apt update
-apt install -y ca-certificates openssl
+apt install -y ca-certificates openssl fonts-dejavu-core fonts-noto-color-emoji
 update-ca-certificates
 
-apt install libopus0
+apt install -y libopus0
 
 rm -f /root/.local/bin/uv
 curl -LsSf https://astral.sh/uv/install.sh | sh

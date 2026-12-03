@@ -63,8 +63,14 @@ Requires Python 3.13+ and [uv](https://docs.astral.sh/uv/). Voice also needs
 
 ```bash
 brew install ffmpeg opus        # macOS
-sudo apt install ffmpeg libopus0 # Debian/Ubuntu
+sudo apt install ffmpeg libopus0 fonts-dejavu-core fonts-noto-color-emoji # Debian/Ubuntu
 ```
+
+The font packages are what make non-ASCII text and emoji work in rendered
+message cards. Without a system font, Pillow falls back to a Latin-only built-in
+font, so Cyrillic and other non-Latin text can disappear. On proot-distro, run
+the same `apt install` command inside the Debian container. For Chinese,
+Japanese, or Korean text, also install `fonts-noto-cjk`.
 
 ```bash
 uv sync
@@ -142,8 +148,9 @@ uv run ruff format .
 - `/collect` walks full channel history; on very large servers it can exceed
   Discord's 15-minute interaction window. Re-running is safe — inserts are deduped.
 - Emoji assets are fetched on first use (Twemoji from jsDelivr, custom emoji from
-  `cdn.discordapp.com`) and cached in `data/emoji/`. If a download fails, that
-  emoji falls back to its text form (`:name:`).
+  `cdn.discordapp.com`) and cached in `data/emoji/`. If a download fails, the
+  renderer falls back to a locally installed colour-emoji font (Noto Color
+  Emoji, Apple Color Emoji) and finally to the emoji's text form (`:name:`).
 - Animated custom emoji render as their first frame.
 - Voice is one queue per server (one voice connection). The queue and saved
   position are durable (`data/voice_sessions.json`), but the bot does **not**

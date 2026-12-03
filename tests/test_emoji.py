@@ -107,6 +107,24 @@ def test_render_falls_back_when_asset_unavailable(tmp_path, monkeypatch) -> None
     assert Image.open(io.BytesIO(png)).height > 0
 
 
+def test_render_uses_local_emoji_font_when_download_fails(tmp_path, monkeypatch) -> None:
+    import all_around_bot.emoji as emoji_module
+    import all_around_bot.render as render_module
+
+    monkeypatch.setattr(emoji_module, "_download", lambda url, path, ref: None)
+    monkeypatch.setattr(
+        render_module,
+        "_emoji_glyph",
+        lambda char, size: Image.new("RGBA", (size, size), (0, 255, 0, 255)),
+    )
+
+    png = render_message_card(_message("fallback 🦄"), emoji_dir=tmp_path / "empty")
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+
+    colors = image.getcolors(maxcolors=1_000_000) or []
+    assert any(color == (0, 255, 0) for _, color in colors)
+
+
 def test_download_sends_user_agent(tmp_path, monkeypatch) -> None:
     import urllib.request
 

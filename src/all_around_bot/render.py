@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 from functools import lru_cache
 from pathlib import Path
 
@@ -11,6 +12,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from .db import StoredMessage
 from .emoji import image_for as emoji_image
 from .text import Run, format_message_time, layout, sanitize_content
+
+log = logging.getLogger(__name__)
 
 # Layout is expressed in "logical" pixels, then scaled up for a crisp result.
 SCALE = 2
@@ -47,25 +50,43 @@ _REGULAR_FONTS = (
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
     "/Library/Fonts/Arial.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf",
     "C:/Windows/Fonts/segoeui.ttf",
 )
 
 _BOLD_FONTS = (
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSans-Bold.ttf",
     "C:/Windows/Fonts/segoeuib.ttf",
 )
+
+# Local colour-emoji fonts used only when a Twemoji asset cannot be downloaded.
+_EMOJI_FONTS = (
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/opentype/noto/NotoColorEmoji.ttf",
+    "/System/Library/Fonts/Apple Color Emoji.ttc",
+    "C:/Windows/Fonts/seguiemj.ttf",
+)
+
+_font_warning_shown = False
 
 
 @lru_cache(maxsize=64)
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     """Load the best available font for the size, falling back to Pillow's default."""
+    global _font_warning_shown
+
     for candidate in _BOLD_FONTS if bold else _REGULAR_FONTS:
         path = Path(candidate)
         if path.exists():
@@ -74,10 +95,62 @@ def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
             except OSError:
                 continue
 
+    if not _font_warning_shown:
+        _font_warning_shown = True
+        log.warning(
+            "No usable system font found; falling back to Pillow's Latin-only default. "
+            "Install fonts-dejavu-core (Debian/Ubuntu) for Cyrillic and other scripts."
+        )
+
     try:
         return ImageFont.load_default(size)
     except TypeError:  # Pillow < 10.1
         return ImageFont.load_default()
+
+
+@lru_cache(maxsize=1)
+def _emoji_font() -> ImageFont.FreeTypeFont | None:
+    """Load a local colour-emoji font, if the host has one installed."""
+    for candidate in _EMOJI_FONTS:
+        path = Path(candidate)
+        if not path.exists():
+            continue
+        # Noto Color Emoji is a bitmap font with a fixed 109px strike. Apple's
+        # font is a fixed-size TTC too; try a few sizes until one is accepted.
+        for size in (109, 64, 32, 128, 160):
+            try:
+                return ImageFont.truetype(str(path), size)
+            except OSError:
+                continue
+    return None
+
+
+@lru_cache(maxsize=256)
+def _emoji_glyph(char: str, size: int) -> Image.Image | None:
+    """Render one Unicode emoji with a local colour-emoji font, if available."""
+    font = _emoji_font()
+    if font is None:
+        return None
+
+    native = int(getattr(font, "size", 109) or 109)
+    canvas = Image.new("RGBA", (native * 2, native * 2), (0, 0, 0, 0))
+    try:
+        ImageDraw.Draw(canvas).text(
+            (native, native), char, font=font, anchor="mm", embedded_color=True
+        )
+    except (OSError, ValueError):
+        return None
+
+    bbox = canvas.getbbox()
+    if bbox is None:
+        return None
+
+    glyph = canvas.crop(bbox)
+    scale = min(size / glyph.width, size / glyph.height)
+    return glyph.resize(
+        (max(1, round(glyph.width * scale)), max(1, round(glyph.height * scale))),
+        Image.Resampling.LANCZOS,
+    )
 
 
 def _circular_avatar(data: bytes, size: int) -> Image.Image:
@@ -182,8 +255,12 @@ def render_message_card(
         for run in line:
             if run.kind == "emoji":
                 emoji_png = emoji_image(run.value, emoji_size, emoji_dir)
+                if emoji_png is None and not run.value.startswith("discord:"):
+                    emoji_png = _emoji_glyph(run.value, emoji_size)
                 if emoji_png is not None:
-                    image.paste(emoji_png, (int(x), int(y + emoji_top)), emoji_png)
+                    emoji_x = int(x + (emoji_size - emoji_png.width) / 2)
+                    emoji_y = int(y + emoji_top + (emoji_size - emoji_png.height) / 2)
+                    image.paste(emoji_png, (emoji_x, emoji_y), emoji_png)
                 else:
                     label = run.label or run.value
                     draw.text((x, y), label, font=body_font, fill=TEXT_COLOR, anchor="ls")
